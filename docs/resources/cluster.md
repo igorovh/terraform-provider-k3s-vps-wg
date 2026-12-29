@@ -38,6 +38,7 @@ resource "vpsk3s_cluster" "test" {
 - `sshd` is optional and hardens sshd on every node.
 - `fail2ban` is optional and bans IPs that fail SSH logins on every node.
 - `ssh_over_wireguard` is optional and makes the provider connect over WireGuard, so public SSH can be closed.
+- `audit_log` is optional and writes a Kubernetes API audit log on every server node.
 
 ## Node Object
 
@@ -154,7 +155,30 @@ Keys are top-level [KubeletConfiguration](https://kubernetes.io/docs/reference/c
 
 The example keeps disk usage below an 80% alert: the default image GC starts at 85% and keeps every unused image until then, so images from old deployments fill the disk. `imageMaximumGCAge` also removes images that no container used for 7 days.
 
-Changing or removing the map restarts K3s on each node in turn; the provider does not wait for the node to become Ready. Kubelet flags passed with `kubelet-arg` take precedence over these fields.
+Changing or removing the map restarts K3s on each node in turn; see [K3s restarts](#k3s-restarts). Kubelet flags passed with `kubelet-arg` take precedence over these fields.
+
+## Audit Log
+
+```hcl
+audit_log = {
+  policy       = file("${path.module}/audit-policy.yaml")
+  max_age_days = 14
+  max_backups  = 3
+  max_size_mb  = 50
+}
+```
+
+Writes the [audit policy](https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/) to `/etc/vpsk3s/audit-policy.yaml` on every server node and the audit log to `/var/log/kubernetes/audit/audit.log`. Each server logs only the requests it handled itself, so collect the file from all of them. Only root can read it.
+
+The plan rejects unknown fields and levels in the policy. Rules above the level `Metadata` can write Secret values and tokens to the log.
+
+Adding, changing or removing the block restarts K3s on the servers; see [K3s restarts](#k3s-restarts). It cannot be combined with `kube-apiserver-arg` in `k3s.extra_server_args`.
+
+## K3s Restarts
+
+A change of `config.yaml`, `kubelet_config` or `audit_log` restarts K3s on one node at a time. Containers keep running. On a server the provider then waits up to 5 minutes until its API server answers `/readyz` and the node is Ready.
+
+If K3s does not come back, the provider restores the previous files, restarts K3s again and stops the apply, so the other nodes keep the old config.
 
 ## Journald
 

@@ -4,8 +4,11 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"os"
 	"strings"
 )
+
+const k3sConfigPath = "/etc/rancher/k3s/config.yaml"
 
 func randomSecret(size int) (string, error) {
 	b := make([]byte, size)
@@ -80,20 +83,28 @@ func installK3s(client *SSHClient, cfg ClusterConfig, node NodeConfig) error {
 	if _, err := client.Run("apt-get update -y && DEBIAN_FRONTEND=noninteractive apt-get install -y " + strings.Join(packages, " ")); err != nil {
 		return err
 	}
+	backup := backupFiles(client, map[string]os.FileMode{k3sConfigPath: 0600, kubeletConfPath: 0644, auditPolicyPath: 0644})
 	// Written before the install script so the first kubelet start already uses it.
 	kubeletChanged, err := syncManagedFile(client, kubeletConfPath, renderKubeletConf(cfg.KubeletConfig))
 	if err != nil {
 		return err
 	}
+	policy := ""
+	if node.Role == "server" && cfg.AuditLog.Enabled {
+		policy = cfg.AuditLog.Policy
+	}
+	policyChanged, err := syncManagedFile(client, auditPolicyPath, policy)
+	if err != nil {
+		return err
+	}
 	config := []byte(renderK3sConfig(cfg, node))
-	configPath := "/etc/rancher/k3s/config.yaml"
-	unchanged := client.FileEquals(configPath, config)
+	unchanged := client.FileEquals(k3sConfigPath, config)
 	// The file holds the join token; releases up to 0.1.4 wrote it world-readable.
 	if !unchanged {
-		if err := client.Upload(configPath, config, 0600); err != nil {
+		if err := client.Upload(k3sConfigPath, config, 0600); err != nil {
 			return err
 		}
-	} else if _, err := client.Run("chmod 600 " + shellQuote(configPath)); err != nil {
+	} else if _, err := client.Run("chmod 600 " + shellQuote(k3sConfigPath)); err != nil {
 		return err
 	}
 	service := "k3s"
@@ -103,11 +114,10 @@ func installK3s(client *SSHClient, cfg ClusterConfig, node NodeConfig) error {
 		installArg = "agent"
 	}
 	if client.IsActive(service) {
-		if unchanged && !kubeletChanged {
+		if unchanged && !kubeletChanged && !policyChanged {
 			return nil
 		}
-		_, err := client.Run("systemctl restart " + shellQuote(service))
-		return err
+		return restartK3s(client, node, service, backup)
 	}
 	cmd := fmt.Sprintf("curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL=%s sh -s - %s", shellQuote(cfg.K3s.Channel), shellQuote(installArg))
 	if _, err := client.Run(cmd); err != nil {
@@ -115,6 +125,70 @@ func installK3s(client *SSHClient, cfg ClusterConfig, node NodeConfig) error {
 	}
 	_, err = client.Run("for i in $(seq 1 60); do systemctl is-active " + shellQuote(service) + " >/dev/null 2>&1 && exit 0; sleep 5; done; systemctl status " + shellQuote(service) + " --no-pager; exit 1")
 	return err
+}
+
+// restartK3s returns only when the node works again, so the next server never restarts too early.
+// When K3s does not come back, it restores the previous files and stops the apply.
+func restartK3s(client *SSHClient, node NodeConfig, service string, backup []fileBackup) error {
+	restartErr := restartAndWait(client, node, service)
+	if restartErr == nil {
+		return nil
+	}
+	if err := restoreFiles(client, backup); err != nil {
+		return fmt.Errorf("K3s on %s did not come back after the config change: %w; restoring the previous config failed too: %v", node.Name, restartErr, err)
+	}
+	if err := restartAndWait(client, node, service); err != nil {
+		return fmt.Errorf("K3s on %s did not come back after the config change: %w; it does not start with the previous config either: %v", node.Name, restartErr, err)
+	}
+	return fmt.Errorf("K3s on %s did not come back after the config change, reverted to the previous config: %w", node.Name, restartErr)
+}
+
+func restartAndWait(client *SSHClient, node NodeConfig, service string) error {
+	_, err := client.Run(k3sRestartCommand(node, service))
+	return err
+}
+
+// The K3s unit has no start timeout, so a broken API server would block systemctl forever.
+func k3sRestartCommand(node NodeConfig, service string) string {
+	cmd := "timeout 300 systemctl restart " + shellQuote(service)
+	if node.Role != "server" {
+		return cmd
+	}
+	return cmd + "; for i in $(seq 1 60); do " +
+		"if k3s kubectl get --raw=/readyz >/dev/null 2>&1 && " +
+		"k3s kubectl wait --for=condition=Ready " + shellQuote("node/"+node.Name) + " --timeout=5s >/dev/null 2>&1; " +
+		"then exit 0; fi; sleep 5; done; echo 'the API server or the node is not ready' >&2; exit 1"
+}
+
+type fileBackup struct {
+	path    string
+	mode    os.FileMode
+	content []byte
+	existed bool
+}
+
+func backupFiles(client *SSHClient, files map[string]os.FileMode) []fileBackup {
+	backup := make([]fileBackup, 0, len(files))
+	for path, mode := range files {
+		content, err := client.Download(path)
+		backup = append(backup, fileBackup{path: path, mode: mode, content: content, existed: err == nil})
+	}
+	return backup
+}
+
+func restoreFiles(client *SSHClient, backup []fileBackup) error {
+	for _, file := range backup {
+		if !file.existed {
+			if _, err := client.Run("rm -f " + shellQuote(file.path)); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := client.Upload(file.path, file.content, file.mode); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func renderK3sConfig(cfg ClusterConfig, node NodeConfig) string {
@@ -162,6 +236,7 @@ func renderK3sConfig(cfg ClusterConfig, node NodeConfig) string {
 		if node.Hostname != "" {
 			fmt.Fprintf(&b, "  - %q\n", node.Hostname)
 		}
+		b.WriteString(renderAuditArgs(cfg.AuditLog))
 		for _, arg := range cfg.K3s.ExtraServerArgs {
 			appendK3sArg(&b, arg)
 		}

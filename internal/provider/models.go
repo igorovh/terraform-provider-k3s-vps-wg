@@ -49,6 +49,7 @@ type ClusterResourceModel struct {
 	SSHD       types.Object `tfsdk:"sshd"`
 	Fail2ban   types.Object `tfsdk:"fail2ban"`
 	SSHOverWG  types.Object `tfsdk:"ssh_over_wireguard"`
+	AuditLog   types.Object `tfsdk:"audit_log"`
 
 	Kubeconfig                types.String `tfsdk:"kubeconfig"`
 	ServerURL                 types.String `tfsdk:"server_url"`
@@ -199,6 +200,7 @@ type ClusterConfig struct {
 	SSHD               SSHDConfig
 	Fail2ban           Fail2banConfig
 	SSHOverWireGuard   SSHOverWireGuardConfig
+	AuditLog           AuditLogConfig
 	K3sToken           string
 	WGPrivateKeys      map[string]string
 	AdminWGPriv        string
@@ -378,6 +380,7 @@ func expandClusterConfig(ctx context.Context, plan ClusterResourceModel, prior C
 	cfg.SSHD = expandSSHD(ctx, plan.SSHD)
 	cfg.Fail2ban = expandFail2ban(ctx, plan.Fail2ban)
 	cfg.SSHOverWireGuard = expandSSHOverWireGuard(ctx, plan.SSHOverWG)
+	cfg.AuditLog = expandAuditLog(ctx, plan.AuditLog)
 
 	priorKeys := map[string]string{}
 	if !prior.WireGuardPrivateKeys.IsNull() && !prior.WireGuardPrivateKeys.IsUnknown() {

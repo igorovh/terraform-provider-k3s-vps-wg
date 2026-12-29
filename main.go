@@ -9,7 +9,7 @@ import (
 	"github.com/igorovh/terraform-provider-k3s-vps-wg/internal/provider"
 )
 
-var version = "0.1.8"
+var version = "0.1.9"
 
 func main() {
 	var debug bool

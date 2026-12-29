@@ -302,6 +302,9 @@ func validatePlan(ctx context.Context, plan ClusterResourceModel) diag.Diagnosti
 	diags.Append(validateSSHD(expandSSHD(ctx, plan.SSHD))...)
 	diags.Append(validateFail2ban(expandFail2ban(ctx, plan.Fail2ban))...)
 	diags.Append(validateSSHOverWireGuard(expandSSHOverWireGuard(ctx, plan.SSHOverWG), wg, expandFirewall(ctx, plan.Firewall))...)
+	if !auditPolicyUnknown(plan.AuditLog) {
+		diags.Append(validateAuditLog(expandAuditLog(ctx, plan.AuditLog), expandK3s(ctx, plan.K3s))...)
+	}
 	addons := expandAddons(ctx, plan.Addons)
 	if addons.Traefik.Mode != "default" && addons.Traefik.Mode != "disabled" && addons.Traefik.Mode != "install" {
 		diags.AddAttributeError(pathRoot("addons"), "Invalid Traefik mode", "addons.traefik.mode must be one of default, disabled, install.")
