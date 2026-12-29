@@ -308,6 +308,7 @@ func clusterSchema(ctx context.Context) schema.Schema {
 			"sshd":                         sshdAttribute(),
 			"fail2ban":                     fail2banAttribute(),
 			"ssh_over_wireguard":           sshOverWireGuardAttribute(),
+			"audit_log":                    auditLogAttribute(),
 			"kubeconfig":                   schema.StringAttribute{Computed: true, Sensitive: true},
 			"server_url":                   schema.StringAttribute{Computed: true},
 			"admin_wireguard_config":       schema.StringAttribute{Computed: true, Sensitive: true},
